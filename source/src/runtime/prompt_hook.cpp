@@ -3,50 +3,48 @@
 #include "bf3/runtime/log.hpp"
 #include "bf3/runtime/prompt_movie.hpp"
 #include <MinHook.h>
-#include <array>
-#include <cstring>
+#include <utility>
 
 namespace bf3::runtime {
 namespace {
 using MemoryFileCtor = void*(__thiscall*)(void*, const char*, const BYTE*, int);
 MemoryFileCtor real_memory_file_ctor = nullptr;
 SRWLOCK movie_lock = SRWLOCK_INIT;
-// The engine borrows the data pointer. Keep these two immutable copies alive
-// until process exit; never free them when a temporary file wrapper is closed.
-std::array<Bytes, 2> ps3_movies;
+// The GFx renderer borrows the movie pointer. Keep immutable copies alive until exit.
+Bytes cached_xbox_movie;
+Bytes cached_ps3_movie;
+PromptStyle selected_style = PromptStyle::Xbox360;
 
-const BYTE* select_ps3_movie(const BYTE* data, int size) noexcept {
-    if (size != 726805 && size != 662290)
-        return data;
-    const BYTE* result = data;
+const BYTE* select_movie(const BYTE* data, int size) noexcept {
     try {
-        // Check the entire source each time: an allocator may reuse a pointer.
-        auto changed = make_ps3_prompt_movie(data, static_cast<std::size_t>(size));
+        // Re-verify the source digest on each call because an allocator can reuse addresses.
+        auto changed = make_prompt_movie(data, static_cast<std::size_t>(size), selected_style);
         if (!changed.bytes.empty()) {
-            auto& cached = ps3_movies[size == 726805 ? 0 : 1];
+            auto& cached = selected_style == PromptStyle::PS3 ? cached_ps3_movie : cached_xbox_movie;
             if (cached.empty()) {
                 cached = std::move(changed.bytes);
-                log_line(
-                    "PS3 prompt movie selected; local icons only; Xbox QTE dictionary retained");
+                log_line(selected_style == PromptStyle::PS3
+                             ? "PS3 prompt movie supplied to GFx; Xbox QTE button IDs retained"
+                             : "Xbox360 prompt movie supplied to GFx; shared UI platform stays win32");
             }
-            result = cached.data();
+            return cached.data();
         }
     } catch (...) {
-        log_line("PS3 prompt movie guard/allocation failed; original Xbox movie retained");
+        log_line("Prompt movie transformation failed; stock PC movie retained");
     }
-    return result;
+    return data;
 }
 
-const BYTE* guarded_ps3_movie(const BYTE* data, int size) noexcept {
-    if (size != 726805 && size != 662290)
+const BYTE* guarded_movie(const BYTE* data, int size) noexcept {
+    if (!data || size != static_cast<int>(stock_movie_size))
         return data;
     const BYTE* result = data;
     AcquireSRWLockExclusive(&movie_lock);
     __try {
         __try {
-            result = select_ps3_movie(data, size);
+            result = select_movie(data, size);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
-            log_line("PS3 source buffer unreadable; original movie retained");
+            log_line("GFx source buffer unreadable; stock movie retained");
         }
     } __finally {
         ReleaseSRWLockExclusive(&movie_lock);
@@ -54,26 +52,33 @@ const BYTE* guarded_ps3_movie(const BYTE* data, int size) noexcept {
     return result;
 }
 
-void* __fastcall memory_file_ctor_hook(void* self, void*, const char* name, const BYTE* data,
+void* __fastcall memory_file_ctor_hook(void* self_ptr, void*, const char* name, const BYTE* data,
                                        int size) {
-    return real_memory_file_ctor(self, name, guarded_ps3_movie(data, size), size);
+    return real_memory_file_ctor(self_ptr, name, guarded_movie(data, size), size);
 }
 } // namespace
 
-bool install_ps3_prompt_hook(BYTE* image) noexcept {
-    if (!has_expected_prompt_target(image, address::image_size)) {
-        log_line("PS3 memory-file constructor guard failed; Xbox presentation retained");
+bool create_prompt_hook(BYTE* image, PromptStyle style) noexcept {
+    if (!has_expected_prompt_target(image, address::image_size))
         return false;
+    selected_style = style;
+    return MH_CreateHook(image + address::memory_file_ctor,
+                         reinterpret_cast<LPVOID>(&memory_file_ctor_hook),
+                         reinterpret_cast<LPVOID*>(&real_memory_file_ctor)) == MH_OK;
+}
+
+void remove_prompt_hook(BYTE* image) noexcept {
+    if (image) {
+        MH_DisableHook(image + address::memory_file_ctor);
+        MH_RemoveHook(image + address::memory_file_ctor);
     }
-    auto* target = image + address::memory_file_ctor;
-    if (MH_CreateHook(target, reinterpret_cast<LPVOID>(&memory_file_ctor_hook),
-                      reinterpret_cast<LPVOID*>(&real_memory_file_ctor)) != MH_OK) {
-        log_line("PS3 presentation hook creation failed; Xbox hooks retained");
+}
+
+bool install_prompt_hook_for_test(BYTE* image, PromptStyle style) noexcept {
+    if (!create_prompt_hook(image, style))
         return false;
-    }
-    if (MH_EnableHook(target) != MH_OK) {
-        MH_RemoveHook(target);
-        log_line("PS3 presentation hook enable failed; Xbox hooks retained");
+    if (MH_EnableHook(image + address::memory_file_ctor) != MH_OK) {
+        MH_RemoveHook(image + address::memory_file_ctor);
         return false;
     }
     return true;

@@ -1,0 +1,1 @@
+- Updated and optimized for the December 10, 2026 Battlefield 3 update (build `1776553`).

@@ -5,11 +5,11 @@
 | **Xbox 360 Prompts** | ✅ Supported |
 | **PlayStation 3 Prompts** | ✅ Supported |
 | **QTE Controls & Prompts** | ✅ Supported |
-| **Game Version** | Build **1147186** |
+| **Game Version** | Build **1776553** |
 
 Gamepad controls and Xbox 360 / PlayStation button prompts for the **Battlefield 3 single-player campaign on PC**. Keeps the PC menus and graphics settings, with UI scaling included.
 
-**Version 0.24.0 uses ASI Loader.**
+**Version 0.25.0 uses ASI Loader.**
 
 ## In-game preview
 
@@ -49,7 +49,7 @@ Gamepad controls and Xbox 360 / PlayStation button prompts for the **Battlefield
 ## Install
 
 1. Close Battlefield 3.
-2. [Download **BF3GamepadFix-0.24.0-ASI.zip**](https://github.com/TheTronuo/BF3GamepadFix/releases/download/v0.24.0/BF3GamepadFix-0.24.0-ASI.zip) and extract it.
+2. [Download **BF3GamepadFix-0.25.0-ASI.zip**](https://github.com/TheTronuo/BF3GamepadFix/releases/download/v0.25.0/BF3GamepadFix-0.25.0-ASI.zip) and extract it.
 3. Copy these four files into the game folder, next to `bf3.exe`:
    - `BF3GamepadFix.asi`
    - `BF3Controller.ini`
@@ -57,7 +57,7 @@ Gamepad controls and Xbox 360 / PlayStation button prompts for the **Battlefield
    - `winmm.ini`
 4. Launch the game normally.
 
-Requires Battlefield 3 resource build **1147186** on Windows. The package includes the x86 ASI Loader and UI Scaling Fix. No installer or file renaming is needed. Original CAS archives and the BuildInfo DLL stay unchanged; resource patches are applied in memory without a large disk cache.
+Requires Battlefield 3 build **1776553** on Windows. The package includes the x86 ASI Loader and UI Scaling Fix. No installer or file renaming is needed. Original CAS archives stay unchanged; resource patches are applied in memory without a large disk cache.
 
 To uninstall the ASI version, close the game and remove the four copied files. You can also remove `BF3GamepadFix.log`. No archive restoration is needed after the ASI version.
 

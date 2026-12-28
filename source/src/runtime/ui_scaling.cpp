@@ -1,26 +1,29 @@
 #include "bf3/runtime/ui_scaling.hpp"
+#include "bf3/runtime/engine.hpp"
 #include <cstring>
 
 namespace bf3::runtime {
 #include "ui_scaling_data.inc"
 
-static bool write_ui_bytes(BYTE* address, const BYTE* data, unsigned size) {
-    DWORD oldProtection;
-    if (!VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &oldProtection))
+namespace {
+bool write_ui_bytes(BYTE* dst, const BYTE* src, unsigned size) {
+    DWORD old_protect = 0;
+    if (!VirtualProtect(dst, size, PAGE_EXECUTE_READWRITE, &old_protect))
         return false;
-    memcpy(address, data, size);
-    BOOL flushed = FlushInstructionCache(GetCurrentProcess(), address, size);
-    DWORD unused;
-    BOOL restored = VirtualProtect(address, size, oldProtection, &unused);
-    return flushed && restored;
+    std::memcpy(dst, src, size);
+    DWORD ignored = 0;
+    const bool restored = VirtualProtect(dst, size, old_protect, &ignored) != 0;
+    FlushInstructionCache(GetCurrentProcess(), dst, size);
+    return restored;
 }
-// -1: applied; >=0: rejected range; -2: OS write failure, original bytes restored.
-int applyUiScalingPatches(BYTE* base, DWORD imageSize) {
+} // namespace
+
+int applyUiScalingPatches(BYTE* base, DWORD image_size) {
     for (unsigned i = 0; i < ui_scaling_patch_count; ++i) {
         const UiScalingPatch& p = ui_scaling_patches[i];
-        if (p.rva >= imageSize || p.size > imageSize - p.rva ||
-            memcmp(base + p.rva, p.expected, p.size) != 0)
-            return (int)i;
+        if (p.rva >= image_size || p.size > image_size - p.rva ||
+            std::memcmp(base + p.rva, p.expected, p.size) != 0)
+            return static_cast<int>(i);
     }
     for (unsigned i = 0; i < ui_scaling_patch_count; ++i) {
         const UiScalingPatch& p = ui_scaling_patches[i];
@@ -34,9 +37,12 @@ int applyUiScalingPatches(BYTE* base, DWORD imageSize) {
     }
     return -1;
 }
+
 UiScalingState configure_ui_scaling(BYTE* base, DWORD image_size, bool enabled) {
-    if (!enabled) return UiScalingState::Disabled;
-    if (!base) return UiScalingState::Rejected;
+    if (!enabled)
+        return UiScalingState::Disabled;
+    if (!base)
+        return UiScalingState::Rejected;
     bool all_original = true;
     bool all_patched = true;
     for (unsigned i = 0; i < ui_scaling_patch_count; ++i) {
@@ -47,13 +53,12 @@ UiScalingState configure_ui_scaling(BYTE* base, DWORD image_size, bool enabled) 
         all_original = all_original && !std::memcmp(bytes, patch.expected, patch.size);
         all_patched = all_patched && !std::memcmp(bytes, patch.replacement, patch.size);
     }
-    // A compatible external fix may already own all fourteen patches. Do not
-    // rewrite them or apply a second branch/code cave over the first one.
-    if (all_patched) return UiScalingState::AlreadyApplied;
-    if (!all_original) return UiScalingState::Rejected;
+    if (all_patched)
+        return UiScalingState::AlreadyApplied;
+    if (!all_original)
+        return UiScalingState::Rejected;
     const auto result = applyUiScalingPatches(base, image_size);
-    return result == -1 ? UiScalingState::Applied :
-           result == -2 ? UiScalingState::WriteFailed : UiScalingState::Rejected;
+    return result == -1 ? UiScalingState::Applied
+                        : (result == -2 ? UiScalingState::WriteFailed : UiScalingState::Rejected);
 }
-
 } // namespace bf3::runtime

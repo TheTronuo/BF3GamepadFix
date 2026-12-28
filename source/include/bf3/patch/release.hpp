@@ -5,7 +5,7 @@
 #include <iterator>
 
 namespace bf3::patch {
-inline constexpr char release_version[] = "0.22.2-PC-menu-Xbox-prompts";
+inline constexpr char release_version[] = "0.25.0-1776553-ASI";
 
 struct ScalarEdit {
     std::size_t offset;
@@ -15,29 +15,24 @@ struct ScalarEdit {
     const char* owner_guid;
 };
 
-// Offsets and identities are pinned to build 1147186, not guessed at run time.
+// Offsets and identities are pinned to BF3 Steam/EA App build 1776553 (Dec 10, 2026).
 struct ResourceSpec {
     const char* kind;
     const char* resource;
     const char* archive;
     std::uint64_t offset;
     std::size_t stored_size;
-    const char* original_file;
-    const char* patched_file;
     const char* original_sha256;
     const char* patched_sha256;
     const char* catalog_sha1;
     const char* patched_sha1;
     const ScalarEdit* edits;
     std::size_t edit_count;
-    std::size_t decoded_size; // Nonzero for a compressed PC ActionScriptLibrary.
 };
 
 struct ArchiveSpec {
     const char* path;
     std::uint64_t size;
-    const char* original_sha256;
-    const char* patched_sha256;
 };
 
 struct MetadataSpec {

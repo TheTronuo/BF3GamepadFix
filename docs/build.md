@@ -1,44 +1,25 @@
-# Build and verification
+# Build and verification (v0.25.0 — Build 1776553)
 
-The 0.24.0 source builds the ASI runtime and its offline tests.
+The 0.25.0 source builds `BF3GamepadFix.asi` and its verification test suite.
 Use Windows, MSVC, CMake 3.24 or newer and **Win32/x86**.
 
-The implementation, 38 embedded XOR patches, tests, default INI and loader INI
-are under `source/`. The original game archives and BuildInfo DLL are not shipped.
+All 36 EBX scalar-edit specifications (`109` int32 edits) are compiled directly
+into `release_1776553.cpp` — no external `.patched.xor` files or `zlib` are needed.
 
 ## Dependencies
 
-Set `BF3_MINHOOK_SOURCE_DIR` to an external MinHook source directory containing
+Set `BF3_MINHOOK_SOURCE_DIR` to a MinHook source directory containing
 `include/MinHook.h`, `src/buffer.c`, `src/hook.c`, `src/trampoline.c` and
-`src/hde/hde32.c`. The runtime uses Windows CNG for hashing and does not need zlib.
+`src/hde/hde32.c`. Hashing uses Windows CNG (`bcrypt.lib`).
 
-## Build from the repository root
-
-```powershell
-cmake -S . -B build -A Win32 -DBF3_MINHOOK_SOURCE_DIR=C:/deps/minhook
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-```
-
-The output is `build/source/Release/BF3GamepadFix.asi`. Use the official Win32/x86
-[Ultimate ASI Loader 9.7.4](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/tag/v9.7.4)
-under its supported `winmm.dll` filename, alongside the ASI and the two INIs.
-The release ZIP includes that unchanged loader binary and its license.
-
-The five tests check deferred startup/ABI, resource I/O, prompt hooks, config/UI
-behavior and safe loading in unsupported processes. Both API hook paths are
-exercised on threads with a 64 KiB reserved stack.
-
-## Optional local game verification
-
-With a clean supported installation, the private verifier can check all 38
-embedded resources via the native read-hook ABI and then hash all three original
-CAS archives. It does not write game files:
+## Build and test from the repository root
 
 ```powershell
-build/source/Release/bf3-real-memory-verification.exe `
-  "C:/Games/Battlefield 3" "C:/path/to/BF3GamepadFix.asi"
+cmake -S . -B build-025 -A Win32 `
+  -DBF3_MINHOOK_SOURCE_DIR="C:/deps/minhook" `
+  -DBF3_GAME_DIR="F:/SteamLibrary/steamapps/common/Battlefield 3"
+cmake --build build-025 --config Release
+ctest --test-dir build-025 -C Release --output-on-failure
 ```
 
-This helper is for local verification and is not part of the downloadable runtime
-package. Offline checks do not replace startup and campaign tests in BF3.
+The output binary is `build-025/source/Release/BF3GamepadFix.asi`.

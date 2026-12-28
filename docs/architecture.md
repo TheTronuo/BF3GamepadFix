@@ -1,122 +1,59 @@
-# Architecture
+# Architecture (v0.25.0 — Battlefield 3 Build 1776553)
 
-The project separates offline resource generation from the runtime DLL. The
-resource builder never loads the game DLL. The game DLL never parses release
-manifests, compresses UI movies, or runs the builder.
+The runtime ASI (`BF3GamepadFix.asi`) applies all campaign controller bindings,
+mission/tooltip routing, dynamic Xbox 360 / PS3 button prompts, and optional
+high-resolution UI scaling strictly in memory without modifying game archives on
+disk.
 
-## Runtime
+## Deterministic Post-Unpack Startup
 
-`proxy.cpp` owns the exported `getBuildInfo` wrapper. It preserves incoming x86
-registers and flags, initializes the mod once, and jumps to the original export.
-The original DLL location is the same as in the private 0.22.2 installation.
+On Steam and EA App build `1776553` (December 10, 2026), `bf3.exe` remains a
+32-bit x86 executable (`ImageBase = 0x00400000`, `SizeOfImage = 34119680`,
+`TimeDateStamp = 0x6B073CB0`) whose `.text` section is unpacked in memory at
+launch, and `Engine.BuildInfo_Win32_Retail_dll.dll` is no longer shipped on disk.
 
-`bootstrap.cpp` coordinates startup. `engine.cpp` owns the supported executable
-identity and all runtime RVAs. The executable must have the expected PE timestamp,
-image size, x86 machine type, and fixed image base. Hook targets and platform
-strings also have exact byte guards.
+`asi.cpp` validates the PE header in `InitializeASI()`, pins the ASI module, and
+arms lightweight stack-safe bootstrap hooks on `LoadLibraryA/ExA/W` (catching
+the engine's early `Engine.BuildInfo_Win32_retail_dll.dll` probe right after
+unpacking) with a `CreateFileW` guard before `Data\cas.cat` / `layout.toc` /
+`initfs_Win32` open. Initialization executes synchronously on the engine thread
+before any `Data/cas_*.cas` slice is read.
 
-`ui_scaling.cpp` contains the 14 retained upstream scaling patches. It checks all
-expected bytes before the first write, restores page protection after writes, and
-attempts rollback on an OS write failure. These addresses and replacement bytes
-are identical to the previous source. See `licenses/UI-Scaling.txt`.
+## In-Memory CAS EBX Overlay & SHA-1 Remapping
 
-`hooks.cpp` installs two MinHook detours:
+In build `1776553`, EA consolidated `Update/Patch/Data/` directly into `Data/`
+(`Data/cas.cat`, `Data/cas_01.cas`..`Data/cas_10.cas`, `Data/Win32/**/*.sb`).
 
-1. SHA1 finalization remaps only an exact digest from the 38-entry release
-   whitelist to its original catalog identity. Other hashes are untouched.
-2. Button-text formatting returns the native GFx frame from the active
-   `PadInputActionData`. It calls the game's own String constructor and falls back
-   to the original formatter when no supported pad frame exists.
+- `release_1776553.cpp` pins all 36 uncompressed EBX resources (6 console
+  `venice*inputconcepts` maps with QTEs, 14 `settings_win32` configurations, and
+  16 campaign/vehicle tooltip logic partitions = 109 `int32` `ScalarEdit`s),
+  along with 10 CAS archive sizes and 17 SuperBundle/catalog SHA-256 digests.
+- At startup, `resource_memory.cpp` reads those 36 stock slices from
+  `Data/cas_01..10.cas`, verifies their `SHA-256`, `SHA-1`, and all 109 `before`
+  values, applies the 109 `after` values in memory, and verifies the resulting
+  `patched_sha256` and `patched_sha1` — eliminating embedded `.patched.xor`
+  files and `zlib` repacking.
+- `resource_overlay.cpp` hooks the `KERNEL32!ReadFile` IAT slot (`RVA 0x1FBD654`)
+  restricted to the verified synchronous CAS reader call site, overlaying reads
+  in memory while `hooks.cpp` remaps only the 36 whitelisted `SHA-1` digests back
+  to their catalog identities.
 
-`input_frames.cpp` isolates the game vector ABI, type interval, action field
-offsets, and original frame names. Static assertions require the 32-bit layout.
-Keyboard actions are skipped when choosing a pad frame. No label matching,
-translated-text matching, or hardcoded tank/gunner keyboard aliases are used.
+## Unified GFx Prompt Presentation & Native Pad Labels
 
-`hash_rules_data.inc` is a checked-in generated C++ table. Its generator lives in
-the C++ patch module. Tests require regeneration to produce the exact same text.
+- `hooks.cpp` detours the button-text formatter (`RVA 0x005EA690`), selecting
+  the active `PadInputActionData` (`0x01FD8408..0x01FD840A`) and formatting the
+  native GFx frame name via the engine's string constructor (`RVA 0x000021F3`).
+- `prompt_hook.cpp` detours the GFx memory-file constructor (`RVA 0x01410120`)
+  for **both** `PromptStyle=Xbox360` and `PromptStyle=PS3`. When the engine
+  passes the decompressed stock `ui/assets/actionscriptlibrary` (`662,290` bytes,
+  verified by full `SHA-256`), `prompt_movie.cpp` builds and caches an immutable
+  verified copy with the 4 local widget platform assignments (`xenon` or `ps3`,
+  preserving Xbox physical QTE button IDs and keeping global UI platform `win32`).
 
-The shared UI platform is inspected, never rewritten: it stays **win32**. Xbox
-presentation is selected inside four local widgets in the offline UI patch.
+## Optional High-Resolution UI Scaling (`UIScalingFix=1`)
 
-### Optional PS3 presentation (0.22.3)
-
-`config.cpp` reads `[Controller] PromptStyle` from `BF3Controller.ini`, relative
-to the DLL directory. It is read once outside DllMain, after the existing runtime
-hooks succeed. Xbox360 is the default, including for absent or invalid settings.
-The Xbox path installs no extra hook.
-
-For PS3, `prompt_hook.cpp` detours the guarded native GFx memory-file constructor
-at RVA `0x1367f00`. Disassembly establishes the x86 `thiscall` ABI: a name pointer,
-a borrowed data pointer, and a byte count, returning `this` and popping 12 bytes.
-The game's derived file wrapper owns its original allocation in separate fields;
-the overlay changes only the pointer passed to its base constructor.
-
-`prompt_movie.cpp` requires the exact size and full SHA256 of either installed
-Xbox library. It creates a separate immutable copy and verifies the complete PS3
-output SHA256. The source buffer stays unchanged. Two cached copies remain alive
-until process exit. Unrelated, corrupt or unsupported movies pass through, as do
-allocation/parse/access failures. Hook installation failure retains both Xbox
-hooks. No archive writes, SHA whitelist changes or global platform changes occur.
-
-`switch_prompt_widgets_to_ps3` replaces the same four 28-byte local assignments
-with `ps3`, maintaining stack balance and instruction offsets. It changes one
-constant-pool operand in the PS3 QTE lookup to `m_gamepadTranslationXenon`.
-Both dictionary definitions remain unchanged: the active Xbox inputs and PS3
-artwork use the same physical button IDs. No native PS3 input profile is selected.
-Changing the INI during a running game takes effect only on the next launch.
-
-## Resource generation
-
-`release_0222.cpp` is the single pinned release specification. Each resource has:
-
-- Its game resource name, archive path, range, catalog SHA1, and before/after SHA256.
-- Its expected patched SHA1 for the runtime whitelist.
-- For EBX edits: byte offset, before/after signed 32-bit value, field name, and owner GUID.
-- For GFx libraries: expected decoded size, with class discovery delegated to the UI module.
-
-This is a release-specific editor. It intentionally does not claim to be a generic
-EBX authoring tool or to support arbitrary game revisions.
-
-The 36 uncompressed resource patches comprise six input maps, 14 input
-configurations, and 16 scenario/tooltip resources. The input maps preserve their
-Win32 primary map containers and reference the native Xbox Actions array. This is
-the 0.22.1 compatibility approach carried into 0.22.2. The selected campaign
-platform-event links and console input configuration references are unchanged.
-
-`prompt_widgets.cpp` parses the original PC GFx tag stream and each class's AVM1
-constant pool. It finds exactly one original platform-cache assignment in each of:
-
-| Class | Local field |
-| --- | --- |
-| `Widget.Hud.QuickTimeEvent` | `m_platform` |
-| `Widget.Icon3D.Interaction.InteractionTag` | `m_platform` |
-| `Widget.Message.TooltipMessage` | `m_platform` |
-| `Widget.Button.ConsoleButtonBar` | `m_Platform` |
-
-Each 28-byte assignment is rebuilt with a literal `xenon` and stack-neutral AVM1
-padding. Function lengths, branch offsets, constant pools, menu classes, and
-all bytes outside those four spans retain their original values. Both PC UI
-library variants are processed. Original Buttons and QuickTimeEvent artwork is
-not part of the patch set.
-
-`cas_blocks.cpp` owns 64 KiB CAS block framing. It tries zlib memory levels 5–9 at
-compression level 9, retaining the first smallest result. Only the final zlib tail
-is padded to preserve the resource's stored size. The output is decompressed again
-and compared with the input movie. zlib 1.3.1 and exact output digest checks prevent
-silent compressor drift.
-
-`resource_builder.cpp` validates source identities, applies guarded edits, checks
-the rebuilt payloads, and creates manifests and hash tables. The CLI publishes a
-new output directory after all 38 resources succeed. It refuses an existing output
-directory and an output inside the source tree.
-
-## Future changes
-
-For a new release, update the pinned specification, regenerate the hash table with
-the C++ builder, and validate against new local reference fixtures. Runtime
-addresses stay centralized in `engine.hpp`; controller frame selection stays in
-`input_frames.cpp`; UI presentation selectors stay in `prompt_widgets.cpp`.
-
-Native DualShock input and alternate controller layouts are not implemented.
-The configuration changes prompt artwork while preserving Xbox/XInput actions.
+- `ui_scaling.cpp` applies 10 byte-guarded viewport and HUD constants for
+  resolutions above 720p.
+- `hud_layout.cpp` installs 2 in-module MinHook trampolines (`0x00630610` for 3D
+  nametags and `0x00F9849F` for the command wheel) instead of writing shellcode
+  into executable padding caves.

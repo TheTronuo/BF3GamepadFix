@@ -2,7 +2,6 @@
 #include "bf3/runtime/engine.hpp"
 #include "bf3/runtime/hooks.hpp"
 #include "bf3/runtime/log.hpp"
-#include "bf3/runtime/prompt_hook.hpp"
 #include "bf3/runtime/ui_scaling.hpp"
 
 namespace bf3::runtime {
@@ -11,25 +10,25 @@ bool initialize_runtime() noexcept {
     if (InterlockedCompareExchange(&initialized, 1, 0) != 0)
         return false;
     auto* image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    #ifdef BF3_ASI
-    log_line("BF3GamepadFix 0.24.0 ASI drop-in: native Xbox actions; configurable artwork");
-    #else
-    log_line(
-        "Controller Mod 0.22.3 C++: Win32 menus; native Xbox actions; configurable prompt artwork; "
-        "runtime");
-    #endif
+    log_line("BF3GamepadFix 0.25.0 ASI (build 1776553): native console bindings; configurable artwork");
     if (!is_supported_executable(image)) {
         log_line("Unsupported executable; runtime changes skipped");
         return false;
     }
+    const auto config = read_prompt_config(config_path());
+    if (!config.valid)
+        log_line("Invalid PromptStyle; safe default Xbox360 selected");
+
     const auto ui = read_ui_scaling_config(config_path());
-    if (!ui.valid) log_line("Invalid UIScalingFix; default 1 selected");
-    switch (configure_ui_scaling(image, address::image_size, ui.enabled)) {
+    if (!ui.valid)
+        log_line("Invalid UIScalingFix; default 1 selected");
+    const auto scaling = configure_ui_scaling(image, address::image_size, ui.enabled);
+    switch (scaling) {
     case UiScalingState::Disabled:
         log_line("UIScalingFix=0: integrated UI scaling disabled");
         break;
     case UiScalingState::Applied:
-        log_line("UIScalingFix=1: all 14 guarded UI scaling patches applied by ASI");
+        log_line("UIScalingFix=1: 10 guarded viewport/HUD scaling patches applied");
         break;
     case UiScalingState::AlreadyApplied:
         log_line("UIScalingFix=1: compatible UI scaling already active; no duplicate writes");
@@ -41,20 +40,19 @@ bool initialize_runtime() noexcept {
         log_line("UI scaling write failed; rollback attempted; controller hooks skipped");
         return false;
     }
-    if (install_hooks(image)) {
-        log_line("Xbox prompts active: shared UI Platform remains win32; four local xenon widgets; "
-                 "native PadInputActionData IDs");
-        const auto config = read_prompt_config(config_path());
-        if (!config.valid)
-            log_line("Invalid PromptStyle; safe default Xbox360 selected");
-        if (config.style == PromptStyle::PS3) {
-            if (install_ps3_prompt_hook(image))
-                log_line("PromptStyle=PS3: optional memory overlay active; Xbox input unchanged");
-        } else {
-            log_line("PromptStyle=Xbox360: original Xbox path; no presentation hook installed");
-        }
-        return true;
+
+    if (!install_hooks(image, config.style))
+        return false;
+
+    if (scaling == UiScalingState::Applied) {
+        log_line(install_hud_layout(image)
+                     ? "UIScalingFix=1: nametag and commorose scaling hooks active"
+                     : "UIScalingFix=1: nametag/commorose layout mismatch; inline scaling retained");
     }
-    return false;
+
+    log_line(config.style == PromptStyle::PS3
+                 ? "PromptStyle=PS3: GFx memory overlay active; native Xbox/XInput bindings active"
+                 : "PromptStyle=Xbox360: GFx memory overlay active; native Xbox/XInput bindings active");
+    return true;
 }
 } // namespace bf3::runtime

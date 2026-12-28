@@ -3,48 +3,61 @@
 #include <iostream>
 #include <stdexcept>
 #include "small_stack.hpp"
+
 bool arm_bootstrap_for_test();
 LONG bootstrap_calls_for_test();
-struct ResolveTask { HMODULE fixture; FARPROC wrapped; unsigned expected; };
-DWORD WINAPI small_stack_resolve(void* context) {
-    const auto& task = *static_cast<ResolveTask*>(context);
-    const auto kernel = GetModuleHandleW(L"kernel32.dll");
-    for (unsigned i=0; i<1000; ++i)
-        if (!GetProcAddress(kernel,"GetLastError")) return 1;
-    const auto wrapped = GetProcAddress(task.fixture,"getBuildInfo");
-    using Call = unsigned(__fastcall*)(unsigned,unsigned,unsigned);
-    return wrapped == task.wrapped &&
-        reinterpret_cast<Call>(wrapped)(0x11223344,0x55667788,7) == task.expected ? 0 : 2;
+
+DWORD WINAPI small_stack_probe(void*) {
+    for (unsigned i = 0; i < 1000; ++i) {
+        if (!LoadLibraryA("kernel32.dll"))
+            return 1;
+    }
+    SetLastError(0);
+    const auto missing = LoadLibraryA("Engine.BuildInfo_Win32_retail_dll.dll");
+    const auto err = GetLastError();
+    return (!missing && err != 0) ? 0 : 2;
 }
-int wmain(int argc, wchar_t** argv) {
-    if(argc!=2) return 2;
+
+int main() {
     try {
-        const auto module=LoadLibraryW(argv[1]);
-        if(!module) throw std::runtime_error("Fixture load failed");
-        const auto original=GetProcAddress(module,"getBuildInfo");
-        if(!original || !arm_bootstrap_for_test()) throw std::runtime_error("Resolver hook failed");
-        const auto wrapped=GetProcAddress(module,"getBuildInfo");
-        if(wrapped==original || !wrapped) throw std::runtime_error("BuildInfo was not wrapped");
-        using Call = unsigned(__fastcall*)(unsigned,unsigned,unsigned);
-        const auto expected=reinterpret_cast<Call>(original)(0x11223344,0x55667788,7);
-        const auto actual=reinterpret_cast<Call>(wrapped)(0x11223344,0x55667788,7);
-        if(actual!=expected || bootstrap_calls_for_test()!=1)
-            throw std::runtime_error("Deferred ABI or initialization failed");
-        if(GetProcAddress(module,"getBuildInfo")!=wrapped)
-            throw std::runtime_error("Repeated resolver differs");
-        const auto kernel=GetModuleHandleW(L"kernel32.dll");
-        const auto unrelated=GetProcAddress(kernel,"GetLastError");
-        if(!unrelated || GetProcAddress(module,"absent-export"))
-            throw std::runtime_error("Unrelated resolution changed");
-        ResolveTask task{module,wrapped,expected};
-        run_on_small_stack(small_stack_resolve,&task);
-        if (bootstrap_calls_for_test()!=2)
-            throw std::runtime_error("Small-stack BuildInfo call was not forwarded");
+        if (!arm_bootstrap_for_test())
+            throw std::runtime_error("Bootstrap hook installation failed");
+        if (bootstrap_calls_for_test() != 0)
+            throw std::runtime_error("Premature bootstrap trigger");
+
+        // Unrelated module loads must not trigger activation.
+        const auto kernel = LoadLibraryA("kernel32.dll");
+        if (!kernel || bootstrap_calls_for_test() != 0)
+            throw std::runtime_error("Unrelated LoadLibraryA triggered bootstrap");
+
+        // Missing Engine.BuildInfo DLL probe must fire once and preserve GetLastError().
+        SetLastError(0);
+        const auto missing_a = LoadLibraryA("Engine.BuildInfo_Win32_retail_dll.dll");
+        const auto err_a = GetLastError();
+        if (missing_a != nullptr || err_a == 0 || bootstrap_calls_for_test() != 1)
+            throw std::runtime_error("LoadLibraryA BuildInfo probe failed");
+
+        const auto missing_w = LoadLibraryW(L"C:\\BF3\\Engine.BuildInfo_Win32_Retail_dll.dll");
+        if (missing_w != nullptr || bootstrap_calls_for_test() != 2)
+            throw std::runtime_error("LoadLibraryW BuildInfo probe failed");
+
+        // Early Data\cas.cat open fallback must also fire before returning handle.
+        const auto handle = CreateFileW(L"nonexistent_dir\\Data\\cas.cat", GENERIC_READ,
+                                        FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (handle != INVALID_HANDLE_VALUE || bootstrap_calls_for_test() != 3)
+            throw std::runtime_error("CreateFileW Data\\cas.cat fallback failed");
+
+        run_on_small_stack(small_stack_probe, nullptr);
+        if (bootstrap_calls_for_test() != 4)
+            throw std::runtime_error("64 KiB stack BuildInfo probe count mismatch");
+
         MH_Uninitialize();
-        if(GetProcAddress(module,"getBuildInfo")!=original)
-            throw std::runtime_error("Resolver rollback failed");
-        FreeLibrary(module);
-        std::cout<<"Deferred getBuildInfo: routing/ABI, rollback and 1001 resolver calls on a 64 KiB stack passed.\n";
+        std::cout << "Deferred 1776553 bootstrap: LoadLibraryA/W, catalog fallback and 1001 calls "
+                     "on a 64 KiB stack passed.\n";
         return 0;
-    } catch(const std::exception& error) {std::cerr<<error.what()<<'\n'; return 1;}
+    } catch (const std::exception& error) {
+        MH_Uninitialize();
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }
